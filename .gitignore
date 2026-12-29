@@ -2,6 +2,9 @@
 # binary, and a pinned lockfile is part of reproducing a node's toolchain.
 /target
 
+# Local QEMU/KVM lab VM images and state (`tools/lab-vm.sh`).
+/.lab
+
 # Finder metadata; this repository is developed on macOS.
 .DS_Store
 

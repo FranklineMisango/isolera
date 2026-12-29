@@ -1,0 +1,71 @@
+# Isolera plan for the local QEMU/KVM lab node (`tools/lab-vm.sh`).
+#
+# Topology provisioned by `tools/lab-vm.sh`:
+#   - 8 vCPUs: 1 socket, 4 physical cores, 2 threads per core (SMT)
+#   - Core 0: CPUs 0,1 (housekeeping)
+#   - Core 1: CPUs 2,3 (housekeeping)
+#   - Core 2: CPUs 4,5 (CPU 4 isolated, sibling CPU 5 offlined by smt = false)
+#   - Core 3: CPUs 6,7 (CPU 6 isolated, sibling CPU 7 offlined by smt = false)
+
+[node]
+name = "isolera-lab-vm"
+role = "lab-node"
+tags = ["qemu", "kvm", "prototype"]
+
+[isolation]
+cpus = "4,6"            # one thread per physical core; siblings 5,7 get offlined
+smt = false             # offline the SMT siblings of the isolated cores
+governor = "performance"
+nohz_full = true
+rcu_nocbs = true
+rcu_nocb_poll = false
+managed_irq = true
+domain = false
+high_res_timers = true
+skew_tick = 1
+housekeeping = "0-3"
+
+# QEMU virtio devices show up in /proc/interrupts as virtio0-*, virtio1-*, etc.
+# `timer` (IRQ 0) and kernel-managed virtio-blk queues (`virtio*-req.*`) reject
+# userspace affinity writes with EIO; `isolcpus=managed_irq,4,6` steers managed
+# queues off the isolated cores at boot.
+[irq]
+exclude = ["virtio*"]
+ignore = ["timer", "virtio*-req.*"]
+precedence = "override_wins"
+housekeeping = "0-3"
+
+[kernel]
+cmdline_extra = ["transparent_hugepage=never", "audit=0"]
+
+[kernel.sysctls]
+"kernel.watchdog" = "0"
+"vm.stat_interval" = "10"
+"kernel.sched_rt_runtime_us" = "-1"
+
+[grub]
+file = "/etc/default/grub"
+cmdline_variable = "GRUB_CMDLINE_LINUX"
+backup_dir = "/var/lib/isolera/backups"
+regenerate = "update-grub"
+
+[grub.variables]
+GRUB_TIMEOUT = "1"
+
+[rt]
+fifo_priority = 80
+pin_kernel_threads = true
+keep = ["kthreadd", "migration/*"]
+rt_runtime_us = -1
+
+# Relaxed budget & short duration for interactive prototyping inside a KVM guest.
+# Bare-metal nodes typically target <= 80 us over 300 s (see examples/isolera.toml).
+[verify]
+budget_us = 500
+interval_us = 200
+duration_s = 15
+irq_rate_per_second = 1.0
+
+[paths]
+backup_dir = "/var/lib/isolera/backups"
+state_dir = "/var/lib/isolera/state"

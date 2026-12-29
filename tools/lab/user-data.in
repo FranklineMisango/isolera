@@ -1,0 +1,19 @@
+#cloud-config
+hostname: @VM_NAME@
+disable_root: false
+ssh_pwauth: false
+chpasswd:
+  expire: false
+  users:
+    - name: root
+      password: @ROOT_PASSWORD@
+      type: text
+users:
+  - name: root
+    ssh_authorized_keys:
+      - @PUBKEY@
+package_update: false
+packages:
+  - util-linux
+runcmd:
+  - [ sh, -c, "mkdir -p /var/lib/isolera/state /var/lib/isolera/backups /var/lib/isolera/captures" ]

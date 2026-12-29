@@ -135,32 +135,96 @@ can identify it and refuse a version it does not understand:
 
 ## Repository layout
 
+Everything compiles into one Rust binary (`isolera`) with zero external crates:
+
 ```
-src/            one module per concern; see docs/ARCHITECTURE.md
-examples/       annotated plan
-tests/cli.rs    end-to-end tests that run the built binary
-tests/fixtures/ a synthetic four-CPU node, plus the generator that writes it
-tools/          boot tuner and cyclictest harness for the node
-docs/           architecture and runbook
-bin/isolera     launcher that finds the binary in a checkout or on a node
+src/
+  audit.rs, plan.rs, apply.rs, rollback.rs,   # one module per CLI command
+  pin.rs, verify.rs, bench.rs, report.rs
+  sysroot.rs, topology.rs, irq.rs,            # Linux /proc, /sys, and GRUB surfaces
+  kernel.rs, grub.rs
+  config.rs, toml.rs, cpulist.rs, cli.rs, ... # zero-dependency plumbing (see docs/ARCHITECTURE.md)
+
+examples/
+  isolera.toml          # full 16-core production node plan
+  lab-vm.toml           # 8-vCPU plan for the local KVM lab VM
+  make_fixture.rs       # regenerates tests/fixtures/sysroot
+
+tests/
+  cli.rs                # end-to-end CLI tests against the built binary
+  fixtures/sysroot/     # synthetic /proc, /sys, /etc tree for unprivileged tests
+  fixtures/isolera.toml # 4-CPU plan matching the fixture tree
+
+tools/
+  isolera-boot-tuner.sh.in  # systemd boot tuner template for production nodes
+  cyclictest-harness.sh     # cyclictest runner that grades captures against the plan
+  lab-vm.sh                 # libvirt/KVM lab VM entrypoint (managed in virt-manager)
+  lab/                      # modular lab helpers (common, provision, actions, XML/cloud-init templates)
+
+docs/
+  ARCHITECTURE.md       # module boundaries and guarantees
+  RUNBOOK.md            # step-by-step provisioning night runbook
+
+bin/isolera             # wrapper script that finds and runs the built binary
 ```
 
-## Development
+## Development & testing
+
+There are two ways to test Isolera:
+
+### 1. Fast unprivileged tests (synthetic fixture)
+
+The fixture node in `tests/fixtures/sysroot` is a plain directory tree, so every
+command and test runs without root or a VM:
 
 ```sh
-cargo test                      # unit tests plus the end-to-end CLI tests
+cargo test                      # unit tests plus end-to-end CLI tests
 cargo clippy --all-targets      # no warnings, by policy
 cargo run -- audit --root tests/fixtures/sysroot --config tests/fixtures/isolera.toml
 ```
 
-The fixture node is a real directory tree, not a mock, so every command can be
-exercised without privileges:
+To exercise `apply` and `rollback` safely against a throwaway copy:
 
 ```sh
 cp -r tests/fixtures/sysroot /tmp/node
 cargo run -- plan     --root /tmp/node --config tests/fixtures/isolera.toml
 cargo run -- apply    --root /tmp/node --config tests/fixtures/isolera.toml --yes
 cargo run -- rollback --root /tmp/node --config tests/fixtures/isolera.toml --yes
+```
+
+### 2. Full kernel prototyping (local libvirt / KVM lab VM)
+
+To test real GRUB edits, reboots, `isolcpus`/`nohz_full`, SMT offlining, IRQ
+steering, and `cyclictest` without touching your host OS, use the libvirt lab VM
+(visible and controllable in `virt-manager` as `isolera-lab-vm`):
+
+```sh
+tools/lab-vm.sh up       # download Debian 12 image (once) and start VM via libvirt
+tools/lab-vm.sh sync     # build isolera (on host or inside VM) + copy /etc/isolera.toml
+tools/lab-vm.sh demo     # run read-only audit + plan + apply --dry-run
+tools/lab-vm.sh test     # run `cargo test` (on host if installed, else inside VM)
+```
+
+Then SSH in (`tools/lab-vm.sh ssh`, or use the `virt-manager` console with
+`root` / `isolera`) to run the live provisioning and verification loop:
+
+```sh
+isolera --config /etc/isolera.toml apply --yes
+update-grub && reboot
+# wait ~5s, reconnect with `tools/lab-vm.sh ssh`:
+isolera --config /etc/isolera.toml apply --yes
+isolera --config /etc/isolera.toml pin --apply --yes
+isolera --config /etc/isolera.toml verify --sample 5
+apt-get update && apt-get install -y rt-tests bc
+cyclictest-harness.sh --config /etc/isolera.toml
+```
+
+When finished:
+
+```sh
+tools/lab-vm.sh down     # shut down cleanly via libvirt
+tools/lab-vm.sh reset    # wipe overlay disk back to a fresh node (keeps cached base image)
+tools/lab-vm.sh clean    # undefine VM and remove all lab volumes and .lab/
 ```
 
 ## Honest limits
